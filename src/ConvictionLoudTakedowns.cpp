@@ -1,0 +1,472 @@
+// ConvictionLoudTakedowns - Ultimate ASI Loader plugin for Splinter Cell: Conviction (PC, Conviction_game.exe 1.04).
+//
+// In combat, hand-to-hand takedowns with an UNSILENCED pistol can use the takedown animations in which Sam
+// shoots the guard (the ones the game normally keeps for silenced guns).
+//
+// How the game picks a takedown clip (notes\non-lethal.md, "Move graph"):
+//   UStealthKillState anim setup 0x75BB08 writes the move-graph variables of the takedown request. One of them
+//   is anim variable 0xA4 "BulletCount":
+//       0x75BB4B  mov eax,[esi+0x5C] ; mov edi,[eax+0x664]    player pawn -> current weapon
+//       0x75BB5C  mov ecx,edi ; call 0x53ED04                 IsSilenced(weapon)
+//       0x75BB65  je  -> BulletCount = 0
+//       0x75BB6B  call [weapon vt+0x6F8]                      else BulletCount = rounds
+//       0x75BBF5  push 0xA4 ; call 0x7645A5                   set anim variable BulletCount
+//   0x53ED04 is true when weapon +0x854 bit 0x10 is set (built-in silencer) or the weapon carries an
+//   ASuppressor attachment (weapon +0xDA0/+0xDA4 list, 0x53D62F). It is the only writer of BulletCount, so an
+//   unsilenced gun always takes the graph's "0Bullet" branch (BulletCount 0..2: no shots), and the
+//   "2BulletsAndOver" branch (BulletCount >= 3: Sam fires into the guard; anim event 6 fires the weapon
+//   through vf+0x320) is reachable only with a silencer. That branch exists under Lethal / OneHanded /
+//   Enemy2H and EnemyOther, standing and on stairs.
+//
+// The plugin redirects that one call (E8 at 0x75BB5E) to a stub that hands the takedown state (esi) to the
+// hook. The hook calls the real 0x53ED04 first; if the gun is silenced nothing changes. If it isn't and the
+// player is in combat (see [LoudTakedowns] Require), the hook answers "silenced" for this takedown only, so the
+// game fills BulletCount with the real round count and its own graph chooses among its shooting clips. The
+// shot is the gun's real, loud shot: it uses a round and makes gunfire noise, as any unsilenced shot does.
+//
+// Require=Reinforcements (default): the current area's enemy reinforcements have been called in
+// (notes\hunter-infiltration.md). Match manager [0x141E8FC], current black box 0x550A93(), its spawner
+// 0x550EA7(mm, bb). The detection reinforcement code 0x6ADEB1 runs when spawner +0x38C has 0x400
+// (m_bSpawnReinforcementsOnDetection) and the alarm [0x5817C7()+0x390] & 0x100000 is up, and sets +0x38C bit1.
+// 0x6AD515 clears bit1 again after you vanish (only with reset-on-vanish 0x800, once the alarm is down). So
+// "reinforcements active" = the spawner reinforces on detection and (bit1 or the alarm). An area whose spawner
+// doesn't reinforce on detection (the story campaign has no spawner at all) uses NoReinforcements= instead.
+//
+// Require=Combat reads guard AI state (notes\smart-ai.md): LevelInfo (0x592735 GetLevelInfo) +0xC64 AI
+// pawns -> pawn +0xA38 controller -> +0x5E8 UEWarriorPerception: +0x568 mode (2 = combat), +0xE8 enemy infos
+// (0x30C each, +0xF8 actor, +0x159 stage: 4 REAL_LKP, 5 VISION).
+//
+// Co-op: the takedown is simulated on both machines; the answer only depends on synced game state, so it is the
+// same on both as long as both players run the plugin (Conviction.Sync gives the guest the host's settings).
+// With Coop=0 networked sessions keep vanilla behaviour. Its own INI watcher is off while networked.
+//
+// Every address is checked against its expected bytes first; on any mismatch nothing is patched.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <share.h>
+#include "scc.h"
+
+using scc::g_log;
+using scc::IsGameProcess;
+using scc::OpenLog;
+using scc::Log;
+using scc::CheckBytes;
+
+namespace {
+
+// ---------------------------------------------------------------------------------------------
+// Game addresses (Conviction_game.exe, image base 0x400000, no ASLR)
+// ---------------------------------------------------------------------------------------------
+constexpr DWORD SITE_IsSilencedCall = 0x0075BB5E;  // E8 rel32 -> 0x53ED04 in the StealthKill anim setup
+constexpr DWORD FN_IsSilenced = 0x0053ED04;        // BOOL __thiscall(weapon)
+constexpr DWORD FN_GetLevelInfo = 0x00592735;      // ALevelInfo* __cdecl()
+constexpr DWORD G_NetSession = 0x0142DFC4;         // != 0: networked lockstep session
+constexpr DWORD VT_LevelInfo = 0x01000FB4;         // AEchelonLevelInfo
+constexpr DWORD VT_WarriorPerception = 0x0105094C;
+constexpr DWORD VT_UndercoverPerception = 0x01050B04;
+
+// Reinforcements (Deniable Ops spawners)
+constexpr DWORD G_MatchManager = 0x0141E8FC;       // AEMatchManager* (null outside co-op maps)
+constexpr DWORD FN_CurrentBlackBox = 0x00550A93;   // int __cdecl()
+constexpr DWORD FN_BlackBoxSpawner = 0x00550EA7;   // Actor* __thiscall(mm, int bb): this mode's spawner
+constexpr DWORD FN_AIManager = 0x005817C7;         // [GetLevelInfo()+0x11B8]; +0x390 & 0x100000 = alarm
+constexpr DWORD FN_SpawnerSetEnabled = 0x006AFE7A; // vf+0x490 of every AECoopSpawner class
+constexpr DWORD VSLOT_SetEnabled = 0x490;
+constexpr DWORD AIM_Flags = 0x390;
+constexpr DWORD AIM_Alarm = 0x100000;
+constexpr DWORD SP_Flags = 0x38C;
+constexpr DWORD SP_ReinforcementsSent = 0x2;
+constexpr DWORD SP_ReinforceOnDetection = 0x400;
+const DWORD kMatchManagerVts[] = {0x00FF1D64, 0x00FF22F4, 0x00FF2884, 0x00FF2E74, 0x00FF3414, 0x00FF39B4};
+
+constexpr DWORD ST_Pawn = 0x5C;        // takedown state -> player pawn
+constexpr DWORD ST_Target = 0x120;     // takedown state -> victim
+constexpr DWORD PAWN_Weapon = 0x664;
+constexpr DWORD WPN_Magazine = 0x82C;  // rounds in the gun (log only)
+constexpr DWORD ACTOR_Flags64 = 0x64;  // & 0x100000 player pawn
+constexpr DWORD ACTOR_Flags68 = 0x68;  // & 0x4000 is pawn
+constexpr DWORD LI_Game = 0x7FC;
+constexpr DWORD LI_AIPawns = 0xC64;
+constexpr DWORD GI_Players = 0x3C0;
+constexpr DWORD PC_Pawn = 0x388;
+constexpr DWORD PAWN_Flags6A = 0x6A;   // bit0 perception off
+constexpr DWORD PAWN_Controller = 0xA38;
+constexpr DWORD CTRL_Pawn = 0x5D0;
+constexpr DWORD CTRL_Perception = 0x5E8;
+constexpr DWORD PER_Active = 0xA8;
+constexpr DWORD PER_Enemies = 0xE8;
+constexpr DWORD PER_Mode = 0x568;
+constexpr DWORD ENEMY_Size = 0x30C;
+constexpr DWORD ENEMY_Actor = 0xF8;
+constexpr DWORD ENEMY_Stage = 0x159;
+constexpr DWORD VSLOT_IsDead = 0x2D0;
+
+struct Sig {
+    DWORD va;
+    const char* hex;
+    const char* what;
+};
+const Sig kSigs[] = {
+    // weapon = [[state+0x5C]+0x664]; if IsSilenced(weapon) BulletCount = weapon->vf6F8()
+    {0x0075BB4B, "8B 46 5C 8B B8 64 06 00 00 3B FD 89 6C 24 10 74 19 8B CF E8 A1 31 DE FF 85 C0 74 0E 8B 07 8B CF "
+                 "FF 90 F8 06 00 00 89 44 24 10",
+     "StealthKill setup: IsSilenced -> BulletCount"},
+    {0x0075BBEF, "FF 74 24 10 8B CF 68 A4 00 00 00 E8", "StealthKill setup: set anim var 0xA4 BulletCount"},
+    {0x0075BB33, "8B 86 20 01 00 00", "StealthKill state +0x120 target"},
+    {FN_IsSilenced, "56 8B F1 F6 86 54 08 00 00 10 74 05 33 C0 40 5E C3", "IsSilenced (+0x854 & 0x10 / ASuppressor)"},
+    {FN_GetLevelInfo, "E8 29 05 20 00 85 C0 74 0C 8B 10 8B C8 FF 92 04 01 00 00", "GetLevelInfo"},
+    {0x006385AB, "8B 8E 68 0C 00 00", "LevelInfo+0xC68 AI pawn count"},
+    {0x006385C1, "8B 8E 64 0C 00 00", "LevelInfo+0xC64 AI pawns"},
+    {0x006385CE, "8B 81 38 0A 00 00", "pawn+0xA38 controller"},
+    {0x006385D8, "8B 80 E8 05 00 00", "controller+0x5E8 perception"},
+    {0x006385E2, "F6 80 A8 00 00 00 01", "perception+0xA8 bit0 active"},
+    {0x005F452E, "8B 81 68 05 00 00 C3", "perception+0x568 mode"},
+    {0x006B6A00, "53 56 8B B1 EC 00 00 00 33 C0 85 F6 57 7E 1F 8B B9 E8 00 00 00 8D 97 F8 00 00 00",
+     "perception enemy infos +0xE8, 0x30C each, +0xF8 actor"},
+    {0x006B8FB7, "0F B6 80 59 01 00 00", "enemy info +0x159 stage"},
+    {0x005915DD, "8B 81 FC 07 00 00 05 C0 03 00 00 C3", "LevelInfo+0x7FC game, +0x3C0 players"},
+    {FN_CurrentBlackBox, "E8 CB 21 24 00 85 C0 74 0F E8 C2 21 24 00 8B 10", "GetCurrentBlackBox"},
+    {FN_BlackBoxSpawner, "56 FF 74 24 08 8B F1 8B 8E 30 01 00 00 E8 9F 26", "MM::GetBlackBoxSpawner"},
+    {FN_AIManager, "E8 69 0F 01 00 85 C0 74 07 8B 80 B8 11 00 00 C3", "GetAIManager"},
+    {FN_SpawnerSetEnabled, "8D 81 8C 03 00 00 8B 10 33 54 24 04 83 E2 01 31", "ECoopSpawner::SetEnabled"},
+    // detection reinforcements 0x6ADEB1: needs +0x38C & 0x400, bit1 clear and the alarm; then sets bit1
+    {0x006ADEB5, "8B 86 8C 03 00 00 33 DB 66 A9 00 04 0F 84", "spawner+0x38C 0x400 reinforce on detection"},
+    {0x006ADEC7, "A8 02 0F 85", "spawner+0x38C bit1 sent"},
+    {0x006ADEDC, "F7 80 90 03 00 00 00 00 10 00", "AIManager+0x390 alarm"},
+    {0x006ADEF4, "83 8E 8C 03 00 00 02", "spawner+0x38C |= 2"},
+};
+
+// ---------------------------------------------------------------------------------------------
+// Config / log
+// ---------------------------------------------------------------------------------------------
+enum Require { REQ_Off, REQ_Combat, REQ_Target, REQ_Always, REQ_Reinforcements };
+
+struct Config {
+    int require = REQ_Reinforcements;
+    int noReinforcements = REQ_Combat;  // used by Require=Reinforcements where the area has none
+    int minStage = 4;  // 0 = combat mode is enough; 4 = the guard knows where you really are
+    bool coop = false;
+    bool log = true;
+    bool liveReload = true;
+};
+Config g_cfg;
+char g_dir[MAX_PATH];
+char g_ini[MAX_PATH];
+FILETIME g_iniTime = {};
+
+const char* RequireName(int r) {
+    switch (r) {
+        case REQ_Off: return "Off";
+        case REQ_Target: return "Target";
+        case REQ_Always: return "Always";
+        case REQ_Reinforcements: return "Reinforcements";
+        default: return "Combat";
+    }
+}
+
+bool IniTime(FILETIME& out) {
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExA(g_ini, GetFileExInfoStandard, &a)) return false;
+    out = a.ftLastWriteTime;
+    return true;
+}
+
+void LoadConfig() {
+    char buf[64];
+    auto parse = [](const char* s, int def) {
+        if (_stricmp(s, "Off") == 0 || strcmp(s, "0") == 0) return (int)REQ_Off;
+        if (_stricmp(s, "Combat") == 0) return (int)REQ_Combat;
+        if (_stricmp(s, "Target") == 0) return (int)REQ_Target;
+        if (_stricmp(s, "Always") == 0) return (int)REQ_Always;
+        if (_stricmp(s, "Reinforcements") == 0) return (int)REQ_Reinforcements;
+        return def;
+    };
+    GetPrivateProfileStringA("LoudTakedowns", "Require", "Reinforcements", buf, sizeof(buf), g_ini);
+    g_cfg.require = parse(buf, REQ_Reinforcements);
+    GetPrivateProfileStringA("LoudTakedowns", "NoReinforcements", "Combat", buf, sizeof(buf), g_ini);
+    g_cfg.noReinforcements = parse(buf, REQ_Combat);
+    if (g_cfg.noReinforcements == REQ_Reinforcements) g_cfg.noReinforcements = REQ_Combat;
+    g_cfg.minStage = GetPrivateProfileIntA("LoudTakedowns", "MinStage", 4, g_ini);
+    if (g_cfg.minStage < 0) g_cfg.minStage = 0;
+    if (g_cfg.minStage > 5) g_cfg.minStage = 5;
+    g_cfg.coop = GetPrivateProfileIntA("LoudTakedowns", "Coop", 0, g_ini) != 0;
+    g_cfg.log = GetPrivateProfileIntA("LoudTakedowns", "Log", 1, g_ini) != 0;
+    g_cfg.liveReload = GetPrivateProfileIntA("LoudTakedowns", "LiveReload", 1, g_ini) != 0;
+    IniTime(g_iniTime);
+}
+
+bool Networked();
+
+void MaybeReload() {
+    // In a networked session only Conviction.Sync may change settings (both PCs at the same time).
+    if (!g_cfg.liveReload || Networked()) return;
+    FILETIME t;
+    if (!IniTime(t) || CompareFileTime(&t, &g_iniTime) == 0) return;
+    LoadConfig();
+    Log("Settings reloaded: Require=%s NoReinforcements=%s MinStage=%d Coop=%d", RequireName(g_cfg.require),
+        RequireName(g_cfg.noReinforcements), g_cfg.minStage, g_cfg.coop);
+}
+
+template <class T>
+T& At(BYTE* p, DWORD off) {
+    return *reinterpret_cast<T*>(p + off);
+}
+
+using IsSilencedFn = BOOL(__fastcall*)(BYTE* weapon, void*);
+using IsDeadFn = int(__fastcall*)(BYTE* pawn, void*);
+using GetLevelFn = BYTE*(__cdecl*)();
+
+bool IsDead(BYTE* pawn) {
+    auto vt = *reinterpret_cast<DWORD**>(pawn);
+    return reinterpret_cast<IsDeadFn>(vt[VSLOT_IsDead / 4])(pawn, nullptr) != 0;
+}
+
+bool Networked() {
+    __try {
+        return *reinterpret_cast<volatile DWORD*>(G_NetSession) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Combat test
+// ---------------------------------------------------------------------------------------------
+constexpr int kMaxPlayers = 4;
+
+int Players(BYTE* level, BYTE** out) {
+    BYTE* game = At<BYTE*>(level, LI_Game);
+    if (!game) return 0;
+    BYTE** pcs = At<BYTE**>(game, GI_Players);
+    int n = At<int>(game, GI_Players + 4);
+    int k = 0;
+    for (int i = 0; pcs && i < n && i < 8 && k < kMaxPlayers; ++i) {
+        BYTE* pawn = pcs[i] ? At<BYTE*>(pcs[i], PC_Pawn) : nullptr;
+        if (!pawn || !(At<DWORD>(pawn, ACTOR_Flags64) & 0x100000)) continue;
+        out[k++] = pawn;
+    }
+    return k;
+}
+
+// Perception of a living, active guard, or nullptr.
+BYTE* GuardPerception(BYTE* pawn) {
+    if (!pawn || !(At<WORD>(pawn, ACTOR_Flags68) & 0x4000)) return nullptr;
+    if (At<DWORD>(pawn, ACTOR_Flags64) & 0x100000) return nullptr;  // a player
+    BYTE* ctrl = At<BYTE*>(pawn, PAWN_Controller);
+    if (!ctrl || At<BYTE*>(ctrl, CTRL_Pawn) != pawn) return nullptr;
+    BYTE* per = At<BYTE*>(ctrl, CTRL_Perception);
+    if (!per) return nullptr;
+    DWORD vt = *reinterpret_cast<DWORD*>(per);
+    if (vt != VT_WarriorPerception && vt != VT_UndercoverPerception) return nullptr;
+    if (!(At<BYTE>(per, PER_Active) & 1) || (At<BYTE>(pawn, PAWN_Flags6A) & 1)) return nullptr;
+    if (IsDead(pawn)) return nullptr;
+    return per;
+}
+
+// Highest awareness stage the guard has toward any player.
+int StageTowardPlayers(BYTE* per, BYTE* const* players, int np) {
+    BYTE* arr = At<BYTE*>(per, PER_Enemies);
+    int n = At<int>(per, PER_Enemies + 4);
+    if (!arr || n <= 0 || n > 64) return 0;
+    int best = 0;
+    for (int i = 0; i < n; ++i) {
+        BYTE* e = arr + i * ENEMY_Size;
+        BYTE* actor = At<BYTE*>(e, ENEMY_Actor);
+        for (int p = 0; p < np; ++p)
+            if (actor == players[p]) {
+                int st = At<BYTE>(e, ENEMY_Stage);
+                if (st > best) best = st;
+            }
+    }
+    return best;
+}
+
+bool InCombat(BYTE* per, BYTE* const* players, int np, int* stageOut) {
+    if (At<int>(per, PER_Mode) != 2) return false;
+    int st = StageTowardPlayers(per, players, np);
+    if (stageOut) *stageOut = st;
+    return st >= g_cfg.minStage;
+}
+
+// Why the takedown may shoot (for the log), or nullptr.
+// Reinforcement state of the current area: -1 = the area has no detection reinforcements (story campaign,
+// a spawner without m_bSpawnReinforcementsOnDetection), 0 = not called in, 1 = called in.
+int Reinforcements(char* buf, size_t bufLen) {
+    BYTE* mm = *reinterpret_cast<BYTE**>(G_MatchManager);
+    if (!mm) return -1;
+    DWORD vt = *reinterpret_cast<DWORD*>(mm);
+    bool known = false;
+    for (DWORD v : kMatchManagerVts) known |= v == vt;
+    if (!known) return -1;
+    int bb = reinterpret_cast<int(__cdecl*)()>(FN_CurrentBlackBox)();
+    if (bb < 0) return -1;
+    BYTE* sp = reinterpret_cast<BYTE*(__fastcall*)(BYTE*, void*, int)>(FN_BlackBoxSpawner)(mm, nullptr, bb);
+    if (!sp) return -1;
+    if ((*reinterpret_cast<DWORD**>(sp))[VSLOT_SetEnabled / 4] != FN_SpawnerSetEnabled) return -1;
+    DWORD flags = At<DWORD>(sp, SP_Flags);
+    if (!(flags & SP_ReinforceOnDetection)) return -1;
+    BYTE* aim = reinterpret_cast<BYTE*(__cdecl*)()>(FN_AIManager)();
+    bool alarm = aim && (At<DWORD>(aim, AIM_Flags) & AIM_Alarm);
+    bool sent = (flags & SP_ReinforcementsSent) != 0;
+    snprintf(buf, bufLen, "area %d: reinforcements %s, alarm %s", bb, sent ? "called in" : "not called",
+             alarm ? "up" : "down");
+    return (sent || alarm) ? 1 : 0;
+}
+
+const char* CombatReason(BYTE* state, int require, char* buf, size_t bufLen) {
+    if (require == REQ_Always) return "Require=Always";
+    BYTE* level = reinterpret_cast<GetLevelFn>(FN_GetLevelInfo)();
+    if (!level || *reinterpret_cast<DWORD*>(level) != VT_LevelInfo) return nullptr;
+    BYTE* players[kMaxPlayers];
+    int np = Players(level, players);
+    if (np == 0) return nullptr;
+
+    BYTE* victim = At<BYTE*>(state, ST_Target);
+    int stage = 0;
+    if (BYTE* per = GuardPerception(victim))
+        if (InCombat(per, players, np, &stage)) {
+            snprintf(buf, bufLen, "the guard taken down is in combat (stage %d)", stage);
+            return buf;
+        }
+    if (require == REQ_Target) return nullptr;
+
+    BYTE** pawns = At<BYTE**>(level, LI_AIPawns);
+    int count = At<int>(level, LI_AIPawns + 4);
+    for (int i = 0; pawns && i < count && i < 1024; ++i) {
+        BYTE* pawn = pawns[i];
+        if (pawn == victim) continue;
+        BYTE* per = GuardPerception(pawn);
+        if (per && InCombat(per, players, np, &stage)) {
+            snprintf(buf, bufLen, "guard %p is in combat (stage %d)", pawn, stage);
+            return buf;
+        }
+    }
+    return nullptr;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hook
+// ---------------------------------------------------------------------------------------------
+int g_takedowns = 0;
+
+BOOL __fastcall Hook_IsSilenced(BYTE* weapon, BYTE* state) {
+    BOOL silenced = reinterpret_cast<IsSilencedFn>(FN_IsSilenced)(weapon, nullptr);
+    __try {
+        MaybeReload();
+        ++g_takedowns;
+        int rounds = At<int>(weapon, WPN_Magazine);
+        if (silenced) {
+            Log("Takedown #%d: weapon %p is silenced (%d rounds): vanilla", g_takedowns, weapon, rounds);
+            return silenced;
+        }
+        if (g_cfg.require == REQ_Off) {
+            Log("Takedown #%d: unsilenced weapon %p, Require=Off: no shots", g_takedowns, weapon);
+            return silenced;
+        }
+        if (Networked() && !g_cfg.coop) {
+            Log("Takedown #%d: networked session and Coop=0: vanilla", g_takedowns);
+            return silenced;
+        }
+        BYTE* pawn = At<BYTE*>(state, ST_Pawn);
+        if (!pawn || At<BYTE*>(pawn, PAWN_Weapon) != weapon) return silenced;  // not the case we know
+        char buf[96];
+        const char* why = nullptr;
+        int require = g_cfg.require;
+        if (require == REQ_Reinforcements) {
+            int r = Reinforcements(buf, sizeof(buf));
+            if (r == 1) {
+                why = buf;
+            } else if (r == 0) {
+                Log("Takedown #%d: unsilenced weapon %p (%d rounds), %s: no shots", g_takedowns, weapon, rounds, buf);
+                return silenced;
+            } else {
+                require = g_cfg.noReinforcements;  // this map / area has no reinforcements
+                if (require == REQ_Off) {
+                    Log("Takedown #%d: unsilenced weapon %p, no reinforcements here, NoReinforcements=Off: no shots",
+                        g_takedowns, weapon);
+                    return silenced;
+                }
+            }
+        }
+        if (!why) why = CombatReason(state, require, buf, sizeof(buf));
+        if (!why) {
+            Log("Takedown #%d: unsilenced weapon %p (%d rounds), not in combat (%s): no shots", g_takedowns, weapon,
+                rounds, RequireName(require));
+            return silenced;
+        }
+        Log("Takedown #%d: unsilenced weapon %p (%d rounds), %s: shooting takedowns allowed%s", g_takedowns,
+            weapon, rounds, why, rounds < 3 ? " (but under 3 rounds the game picks a no-shot clip)" : "");
+        return TRUE;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return silenced;
+    }
+}
+
+// Called in place of 0x53ED04 at 0x75BB5E: ecx = weapon, esi = the StealthKill state (callee-saved there).
+__declspec(naked) void Stub_IsSilenced() {
+    __asm {
+        mov edx, esi
+        jmp Hook_IsSilenced
+    }
+}
+
+bool PatchCall(DWORD site, void* target) {
+    auto p = reinterpret_cast<BYTE*>(site);
+    DWORD old;
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return false;
+    p[0] = 0xE8;
+    *reinterpret_cast<INT32*>(p + 1) = (INT32)(reinterpret_cast<DWORD>(target) - (site + 5));
+    VirtualProtect(p, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+    return true;
+}
+
+bool Install() {
+    bool ok = true;
+    for (const Sig& s : kSigs)
+        if (!CheckBytes(s.va, s.hex)) {
+            Log("Signature mismatch at %08lX (%s)", s.va, s.what);
+            ok = false;
+        }
+    if (!ok) return false;
+    return PatchCall(SITE_IsSilencedCall, reinterpret_cast<void*>(&Stub_IsSilenced));
+}
+
+}  // namespace
+
+// Re-reads this mod's INI and applies every setting that can change while the game runs.
+// Called by Conviction.Sync on the game thread, outside a running co-op match. Returns 1.
+extern "C" __declspec(dllexport) int __cdecl ConvictionReload() {
+    if (!g_ini[0]) return 1;  // not running in Conviction_game.exe
+    LoadConfig();
+    Log("Settings reloaded (Conviction.Sync): Require=%s NoReinforcements=%s MinStage=%d Coop=%d",
+        RequireName(g_cfg.require), RequireName(g_cfg.noReinforcements), g_cfg.minStage, g_cfg.coop);
+    return 1;
+}
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
+    if (reason != DLL_PROCESS_ATTACH) return TRUE;
+    DisableThreadLibraryCalls(module);
+
+    if (!IsGameProcess()) return TRUE;
+
+    GetModuleFileNameA(module, g_dir, MAX_PATH);
+    if (char* slash = strrchr(g_dir, '\\')) *slash = '\0';
+    snprintf(g_ini, sizeof(g_ini), "%s\\ConvictionLoudTakedowns.ini", g_dir);
+    LoadConfig();
+    if (g_cfg.log) {
+        g_log = OpenLog(g_dir, "ConvictionLoudTakedowns");
+    }
+    Log("ConvictionLoudTakedowns 2 loaded: Require=%s NoReinforcements=%s MinStage=%d Coop=%d",
+        RequireName(g_cfg.require), RequireName(g_cfg.noReinforcements), g_cfg.minStage, g_cfg.coop);
+    if (!Install()) {
+        Log("Unsupported game build; nothing was changed");
+        return TRUE;
+    }
+    Log("Hooks installed (IsSilenced call 0x%08lX in the takedown setup)", SITE_IsSilencedCall);
+    return TRUE;
+}
