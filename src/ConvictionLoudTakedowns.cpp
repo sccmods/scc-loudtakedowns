@@ -24,6 +24,13 @@
 // game fills BulletCount with the real round count and its own graph chooses among its shooting clips. The
 // shot is the gun's real, loud shot: it uses a round and makes gunfire noise, as any unsilenced shot does.
 //
+// Automatic guns (Skorpion): anim event 6 (0x75B851, the takedown shot) calls weapon StartFire vf+0x6C0(1, 1) at
+// 0x75B974 and StopFire vf+0x6C4 right after. StartFire 0x541D71 fires one round through Fire vf+0x71C(1) only for
+// fire mode +0x7EF == 0; any other mode just arms auto fire for the weapon tick, which StopFire cancels, so no
+// round, no ammo used (Fire 0x53F641 is the only magazine decrement) and no shot noise. Vanilla never gets there
+// (no silencer fits an automatic one-handed gun). The plugin chains that call: after StartFire it calls Fire(1)
+// once for a gun it let shoot. In auto mode Fire starts the fire loop +0x89C, which StopFire ends with its tail +0x8A0.
+//
 // Require=Reinforcements (default): the current area's enemy reinforcements have been called in
 // (notes\hunter-infiltration.md). Match manager [0x141E8FC], current black box 0x550A93(), its spawner
 // 0x550EA7(mm, bb). The detection reinforcement code 0x6ADEB1 runs when spawner +0x38C has 0x400
@@ -62,6 +69,8 @@ namespace {
 // Game addresses (Conviction_game.exe, image base 0x400000, no ASLR)
 // ---------------------------------------------------------------------------------------------
 constexpr DWORD SITE_IsSilencedCall = 0x0075BB5E;  // E8 rel32 -> 0x53ED04 in the StealthKill anim setup
+constexpr DWORD SITE_StartFire = 0x0075B974;       // FF 90 C0 06 00 00 call [eax+0x6C0] in anim event 6
+const BYTE kStartFireCall[6] = {0xFF, 0x90, 0xC0, 0x06, 0x00, 0x00};
 constexpr DWORD FN_IsSilenced = 0x0053ED04;        // BOOL __thiscall(weapon)
 constexpr DWORD FN_GetLevelInfo = 0x00592735;      // ALevelInfo* __cdecl()
 constexpr DWORD G_NetSession = 0x0142DFC4;         // != 0: networked lockstep session
@@ -87,6 +96,11 @@ constexpr DWORD ST_Pawn = 0x5C;        // takedown state -> player pawn
 constexpr DWORD ST_Target = 0x120;     // takedown state -> victim
 constexpr DWORD PAWN_Weapon = 0x664;
 constexpr DWORD WPN_Magazine = 0x82C;  // rounds in the gun (log only)
+constexpr DWORD WPN_FireMode = 0x7EF;  // BYTE, 0 = single shot
+constexpr DWORD WPN_Flags854 = 0x854;  // & 0x4000 firing
+constexpr DWORD WPN_Firing = 0x4000;
+constexpr DWORD VSLOT_StartFire = 0x6C0;
+constexpr DWORD VSLOT_Fire = 0x71C;
 constexpr DWORD ACTOR_Flags64 = 0x64;  // & 0x100000 player pawn
 constexpr DWORD ACTOR_Flags68 = 0x68;  // & 0x4000 is pawn
 constexpr DWORD LI_Game = 0x7FC;
@@ -117,6 +131,13 @@ const Sig kSigs[] = {
      "StealthKill setup: IsSilenced -> BulletCount"},
     {0x0075BBEF, "FF 74 24 10 8B CF 68 A4 00 00 00 E8", "StealthKill setup: set anim var 0xA4 BulletCount"},
     {0x0075BB33, "8B 86 20 01 00 00", "StealthKill state +0x120 target"},
+    // anim event 6: weapon->StartFire(1, 1) (6-byte call chained at 0x75B974), then StopFire
+    {0x0075B96C, "8B 03 6A 01 6A 01 8B CB", "StealthKill event 6: StartFire(1, 1)"},
+    {0x0075B97A, "8B 03 8B CB FF 90 C4 06 00 00 80 BB EF 07 00 00 00", "StealthKill event 6: StopFire, fire mode"},
+    // StartFire: if already firing or no owner, nothing; mode +0x7EF == 0 -> Fire(1), else arm auto fire
+    {0x00541DA9, "BB 00 40 00 00 85 CB 57 89 86 5C 08 00 00 0F 85", "StartFire +0x854 0x4000 firing"},
+    {0x00541E49, "80 BE EF 07 00 00 00 8B CE 75 0C 8B 06 6A 01 FF 90 1C 07 00 00", "StartFire mode 0 -> Fire(1)"},
+    {0x0053F94F, "FF 8B 2C 08 00 00", "Fire: magazine -1"},
     {FN_IsSilenced, "56 8B F1 F6 86 54 08 00 00 10 74 05 33 C0 40 5E C3", "IsSilenced (+0x854 & 0x10 / ASuppressor)"},
     {FN_GetLevelInfo, "E8 29 05 20 00 85 C0 74 0C 8B 10 8B C8 FF 92 04 01 00 00", "GetLevelInfo"},
     {0x006385AB, "8B 8E 68 0C 00 00", "LevelInfo+0xC68 AI pawn count"},
@@ -219,6 +240,33 @@ T& At(BYTE* p, DWORD off) {
 using IsSilencedFn = BOOL(__fastcall*)(BYTE* weapon, void*);
 using IsDeadFn = int(__fastcall*)(BYTE* pawn, void*);
 using GetLevelFn = BYTE*(__cdecl*)();
+
+// Weapons whose current takedown was let shoot by this mod (set / cleared at each takedown setup).
+constexpr int kForcedSlots = 4;
+BYTE* g_forced[kForcedSlots];
+int g_forcedNext = 0;
+
+void SetForced(BYTE* weapon, bool on) {
+    for (BYTE*& w : g_forced)
+        if (w == weapon) {
+            if (!on) w = nullptr;
+            return;
+        }
+    if (!on) return;
+    for (BYTE*& w : g_forced)
+        if (!w) {
+            w = weapon;
+            return;
+        }
+    g_forced[g_forcedNext] = weapon;
+    g_forcedNext = (g_forcedNext + 1) % kForcedSlots;
+}
+
+bool IsForced(BYTE* weapon) {
+    for (BYTE* w : g_forced)
+        if (w == weapon) return true;
+    return false;
+}
 
 bool IsDead(BYTE* pawn) {
     auto vt = *reinterpret_cast<DWORD**>(pawn);
@@ -353,8 +401,16 @@ const char* CombatReason(BYTE* state, int require, char* buf, size_t bufLen) {
 // ---------------------------------------------------------------------------------------------
 int g_takedowns = 0;
 
+BOOL Decide(BYTE* weapon, BYTE* state, BOOL silenced);
+
 BOOL __fastcall Hook_IsSilenced(BYTE* weapon, BYTE* state) {
     BOOL silenced = reinterpret_cast<IsSilencedFn>(FN_IsSilenced)(weapon, nullptr);
+    BOOL r = Decide(weapon, state, silenced);
+    SetForced(weapon, r && !silenced);
+    return r;
+}
+
+BOOL Decide(BYTE* weapon, BYTE* state, BOOL silenced) {
     __try {
         MaybeReload();
         ++g_takedowns;
@@ -414,6 +470,26 @@ __declspec(naked) void Stub_IsSilenced() {
     }
 }
 
+// Chained in place of "call [eax+0x6C0]" (weapon StartFire(1, 1)) in the takedown shot event.
+using StartFireFn = void(__fastcall*)(BYTE* weapon, void*, int, int);
+StartFireFn g_startFireNext = nullptr;
+
+void __fastcall Hook_StartFire(BYTE* weapon, void*, int a, int b) {
+    bool wasFiring = (At<DWORD>(weapon, WPN_Flags854) & WPN_Firing) != 0;
+    if (g_startFireNext)
+        g_startFireNext(weapon, nullptr, a, b);
+    else
+        reinterpret_cast<StartFireFn>((*reinterpret_cast<DWORD**>(weapon))[VSLOT_StartFire / 4])(weapon, nullptr, a, b);
+    // Auto mode: StartFire only armed auto fire (StopFire comes next), so fire the round here.
+    if (!IsForced(weapon) || At<BYTE>(weapon, WPN_FireMode) == 0 || wasFiring ||
+        !(At<DWORD>(weapon, WPN_Flags854) & WPN_Firing))
+        return;
+    int before = At<int>(weapon, WPN_Magazine);
+    reinterpret_cast<void(__fastcall*)(BYTE*, void*, int)>((*reinterpret_cast<DWORD**>(weapon))[VSLOT_Fire / 4])(
+        weapon, nullptr, 1);
+    Log("Takedown shot: automatic weapon %p fired one round (%d -> %d)", weapon, before, At<int>(weapon, WPN_Magazine));
+}
+
 bool PatchCall(DWORD site, void* target) {
     auto p = reinterpret_cast<BYTE*>(site);
     DWORD old;
@@ -433,6 +509,11 @@ bool Install() {
             ok = false;
         }
     if (!ok) return false;
+    int r = scc::ChainCall6(reinterpret_cast<BYTE*>(SITE_StartFire), kStartFireCall,
+                            reinterpret_cast<void*>(&Hook_StartFire), reinterpret_cast<void**>(&g_startFireNext));
+    if (r == 0) Log("Unexpected bytes at %08lX (takedown StartFire); automatic guns will not fire", SITE_StartFire);
+    else if (r < 0) Log("Write failed at %08lX (takedown StartFire)", SITE_StartFire);
+    else if (g_startFireNext) Log("Takedown StartFire call chained to a hook another mod put there");
     return PatchCall(SITE_IsSilencedCall, reinterpret_cast<void*>(&Stub_IsSilenced));
 }
 
@@ -461,7 +542,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (g_cfg.log) {
         g_log = OpenLog(g_dir, "ConvictionLoudTakedowns");
     }
-    Log("ConvictionLoudTakedowns 2 loaded: Require=%s NoReinforcements=%s MinStage=%d Coop=%d",
+    Log("ConvictionLoudTakedowns 3 loaded: Require=%s NoReinforcements=%s MinStage=%d Coop=%d",
         RequireName(g_cfg.require), RequireName(g_cfg.noReinforcements), g_cfg.minStage, g_cfg.coop);
     if (!Install()) {
         Log("Unsupported game build; nothing was changed");
