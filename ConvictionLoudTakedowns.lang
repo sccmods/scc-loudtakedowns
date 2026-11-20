@@ -2,16 +2,16 @@
 # One group per English text (en=...), then each language. check-ini lists what is missing.
 
 en=LOUD TAKEDOWNS
-fr=NEUTRALISATIONS BRUYANTES
+fr=NEUTRALISATION AU TIR
 it=ELIMINAZIONI RUMOROSE
-de=LAUTE ÜBERWÄLTIGUNGEN
+de=LAUTE ÜBERWÄLTIGUNG
 es=DERRIBOS RUIDOSOS
-nb=HØYLYTTE NEDKJEMPINGER
+nb=HØYLYTT NEDKJEMPING
 nl=LUIDE UITSCHAKELINGEN
-sv=HÖGLJUDDA NEDTAGNINGAR
-da=HØJLYDTE NEDKÆMPNINGER
-ru=ГРОМКИЕ РУКОПАШНЫЕ
-uk=ГУЧНІ РУКОПАШНІ АТАКИ
+sv=HÖGLJUDD NEDTAGNING
+da=HØJLYDT NEDKÆMPNING
+ru=ШУМНЫЕ РУКОПАШНЫЕ
+uk=ГУЧНІ РУКОПАШНІ
 zh=开枪制服
 ar=إسقاطات صاخبة
 
