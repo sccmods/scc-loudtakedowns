@@ -13,7 +13,6 @@ da=HØJLYDT NÆRKAMP
 ru=ГРОМКИЕ РУКОПАШКИ
 uk=ГУЧНІ РУКОПАШНІ
 zh=开枪制服
-ar=إسقاطات صاخبة
 
 en=Once reinforcements are called in, takedowns with an unsilenced pistol can shoot the guard.
 fr=Une fois les renforts appelés, les neutralisations avec un pistolet sans silencieux peuvent abattre le garde.
@@ -27,7 +26,6 @@ da=Når forstærkninger er tilkaldt, kan nedkæmpninger med en pistol uden lydd�
 ru=После вызова подкрепления рукопашная атака с пистолетом без глушителя может закончиться выстрелом в охранника.
 uk=Після виклику підкріплення рукопашна атака з пістолетом без глушника може завершитися пострілом в охоронця.
 zh=呼叫增援后，持未消音手枪近身制服时可开枪击杀守卫。
-ar=بعد استدعاء التعزيزات، يمكن أن يطلق Sam النار على الحارس في الإسقاط بمسدس غير مكتوم.
 
 en=SHOOTING TAKEDOWNS
 fr=NEUTRALISATIONS PAR TIR
@@ -41,7 +39,6 @@ da=NEDKÆMPNING MED SKUD
 ru=РУКОПАШНЫЕ С ВЫСТРЕЛОМ
 uk=РУКОПАШНІ З ПОСТРІЛОМ
 zh=开枪制服条件
-ar=إسقاطات بإطلاق النار
 
 en=AFTER REINFORCEMENTS
 fr=APRÈS LES RENFORTS
@@ -55,7 +52,6 @@ da=EFTER FORSTÆRKNINGER
 ru=ПОСЛЕ ПОДКРЕПЛЕНИЯ
 uk=ПІСЛЯ ПІДКРІПЛЕННЯ
 zh=增援到来后
-ar=بعد التعزيزات
 
 en=IN COMBAT
 fr=EN COMBAT
@@ -69,7 +65,6 @@ da=I KAMP
 ru=В БОЮ
 uk=У БОЮ
 zh=交战中
-ar=أثناء القتال
 
 en=TARGET IN COMBAT
 fr=CIBLE EN COMBAT
@@ -83,7 +78,6 @@ da=MÅL I KAMP
 ru=ЦЕЛЬ В БОЮ
 uk=ЦІЛЬ У БОЮ
 zh=目标交战中
-ar=الهدف في قتال
 
 en=ALWAYS
 fr=TOUJOURS
@@ -97,7 +91,6 @@ da=ALTID
 ru=ВСЕГДА
 uk=ЗАВЖДИ
 zh=始终
-ar=دائما
 
 en=NORMAL GAME
 fr=JEU NORMAL
@@ -111,7 +104,6 @@ da=NORMALT SPIL
 ru=КАК В ИГРЕ
 uk=ЯК У ГРІ
 zh=原版游戏
-ar=اللعبة الأصلية
 
 en=When an unsilenced pistol may use the takedowns where Sam shoots the guard.
 fr=Quand un pistolet sans silencieux peut utiliser les neutralisations où Sam abat le garde.
@@ -125,7 +117,6 @@ da=Hvornår en pistol uden lyddæmper må bruge de nedkæmpninger, hvor Sam skyd
 ru=Когда пистолет без глушителя можно использовать в рукопашных атаках, где Sam стреляет в охранника.
 uk=Коли пістолет без глушника може використовувати рукопашні атаки, де Sam стріляє в охоронця.
 zh=未消音手枪何时可使用 Sam 开枪击杀守卫的制服动作。
-ar=متى يمكن للمسدس غير المكتوم استخدام الإسقاطات التي يطلق فيها Sam النار على الحارس.
 
 en=WITHOUT REINFORCEMENTS
 fr=SANS RENFORTS
@@ -139,7 +130,6 @@ da=UDEN FORSTÆRKNINGER
 ru=БЕЗ ПОДКРЕПЛЕНИЯ
 uk=БЕЗ ПІДКРІПЛЕНЬ
 zh=无增援地图
-ar=دون تعزيزات
 
 en=Used on maps with no reinforcements, like the story campaign.
 fr=Utilisé sur les cartes sans renforts, comme la campagne.
@@ -153,7 +143,6 @@ da=Bruges på baner uden forstærkninger, som historiekampagnen.
 ru=Используется на картах без подкрепления, например в сюжетной кампании.
 uk=Для мап без підкріплень, як-от сюжетна кампанія.
 zh=用于没有增援的地图，如剧情战役。
-ar=يستخدم في الخرائط التي لا تعزيزات فيها، مثل حملة القصة.
 
 en=GUARD AWARENESS NEEDED
 fr=VIGILANCE REQUISE DU GARDE
@@ -167,7 +156,6 @@ da=KRÆVET VAGTOPMÆRKSOMHED
 ru=ОСВЕДОМЛЕННОСТЬ ОХРАНЫ
 uk=ПОТРІБНА ПИЛЬНІСТЬ ОХОРОНЦЯ
 zh=所需守卫警觉
-ar=مستوى إدراك الحارس
 
 en=SEES YOU NOW
 fr=VOUS VOIT
@@ -181,7 +169,6 @@ da=SER DIG NU
 ru=ВИДИТ ВАС
 uk=БАЧИТЬ ВАС ЗАРАЗ
 zh=正看见你
-ar=يراك الآن
 
 en=KNOWS WHERE YOU WERE
 fr=SAIT OÙ VOUS ÉTIEZ
@@ -195,7 +182,6 @@ da=VED HVOR DU VAR
 ru=ЗНАЕТ, ГДЕ ВЫ БЫЛИ
 uk=ЗНАЄ, ДЕ ВИ БУЛИ
 zh=知道你最后位置
-ar=يعرف أين كنت
 
 en=HEARD ROUGHLY WHERE
 fr=VOUS SITUE À PEU PRÈS
@@ -209,7 +195,6 @@ da=HØRTE CIRKA HVOR
 ru=СЛЫШАЛ, ГДЕ ПРИМЕРНО
 uk=ЧУВ ПРИБЛИЗНО ДЕ
 zh=听到大致位置
-ar=سمع موقعك تقريبا
 
 en=ANY FIGHTING GUARD
 fr=TOUT GARDE EN COMBAT
@@ -223,7 +208,6 @@ da=ENHVER KÆMPENDE VAGT
 ru=ЛЮБОЙ ОХРАННИК В БОЮ
 uk=БУДЬ-ЯКИЙ ОХОРОНЕЦЬ У БОЮ
 zh=任何交战守卫
-ar=أي حارس يقاتل
 
 en=For IN COMBAT: how sure a fighting guard must be of where you are.
 fr=Pour EN COMBAT : à quel point un garde au combat doit savoir où vous êtes.
@@ -237,7 +221,6 @@ da=For I KAMP: hvor sikker en kæmpende vagt skal være på, hvor du er.
 ru=Для «В БОЮ»: насколько точно охранник в бою должен знать, где вы.
 uk=Для У БОЮ: наскільки охоронець у бою має бути певен, де ви.
 zh=用于“交战中”：交战守卫需多确定你的位置。
-ar=لخيار أثناء القتال: مدى ما يجب أن يعرفه الحارس المقاتل عن مكانك.
 
 en=USE IN CO-OP
 fr=UTILISER EN COOP
@@ -251,7 +234,6 @@ da=BRUG I CO-OP
 ru=В КООПЕРАТИВЕ
 uk=У КООПЕРАТИВІ
 zh=合作中启用
-ar=تفعيل في التعاوني
 
 en=Use online too. Both players need the mod.
 fr=Actif aussi en ligne. Les deux joueurs doivent avoir le mod.
@@ -265,4 +247,3 @@ da=Også online. Begge spillere skal have modden.
 ru=Работает и по сети. Мод нужен обоим игрокам.
 uk=Працює і в онлайн-грі. Мод потрібен обом гравцям.
 zh=联机时也生效。双方都需安装此模组。
-ar=يعمل عبر الإنترنت أيضا. يحتاج كلا اللاعبين إلى التعديل.
