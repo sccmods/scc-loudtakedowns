@@ -1,4 +1,6 @@
-// ConvictionLoudTakedowns - Ultimate ASI Loader plugin for Splinter Cell: Conviction (PC, Conviction_game.exe 1.04).
+// ConvictionLoudTakedowns - Ultimate ASI Loader plugin for Splinter Cell: Conviction (PC, Conviction_game.exe
+// retail 1.04 and the Ubisoft Connect 2015 build). Addresses in comments are retail 1.04; the tables below give
+// both builds (scc::VA). Any other build: nothing is patched.
 //
 // In combat, hand-to-hand takedowns with an UNSILENCED pistol can use the takedown animations in which Sam
 // shoots the guard (the ones the game normally keeps for silenced guns).
@@ -62,35 +64,39 @@ using scc::IsGameProcess;
 using scc::OpenLog;
 using scc::Log;
 using scc::CheckBytes;
+using scc::VA;
 
 namespace {
 
 // ---------------------------------------------------------------------------------------------
-// Game addresses (Conviction_game.exe, image base 0x400000, no ASLR)
+// Game addresses (Conviction_game.exe, image base 0x400000, no ASLR): VA(retail 1.04, Ubisoft Connect 2015),
+// 0 on any other build
 // ---------------------------------------------------------------------------------------------
-constexpr DWORD SITE_IsSilencedCall = 0x0075BB5E;  // E8 rel32 -> 0x53ED04 in the StealthKill anim setup
-constexpr DWORD SITE_StartFire = 0x0075B974;       // FF 90 C0 06 00 00 call [eax+0x6C0] in anim event 6
+const DWORD SITE_IsSilencedCall = VA(0x0075BB5E, 0x0075BEB8);  // E8 rel32 -> IsSilenced in the StealthKill anim setup
+const DWORD SITE_StartFire = VA(0x0075B974, 0x0075BCCE);       // FF 90 C0 06 00 00 call [eax+0x6C0] in anim event 6
 const BYTE kStartFireCall[6] = {0xFF, 0x90, 0xC0, 0x06, 0x00, 0x00};
-constexpr DWORD FN_IsSilenced = 0x0053ED04;        // BOOL __thiscall(weapon)
-constexpr DWORD FN_GetLevelInfo = 0x00592735;      // ALevelInfo* __cdecl()
-constexpr DWORD G_NetSession = 0x0142DFC4;         // != 0: networked lockstep session
-constexpr DWORD VT_LevelInfo = 0x01000FB4;         // AEchelonLevelInfo
-constexpr DWORD VT_WarriorPerception = 0x0105094C;
-constexpr DWORD VT_UndercoverPerception = 0x01050B04;
+const DWORD FN_IsSilenced = VA(0x0053ED04, 0x0053F433);        // BOOL __thiscall(weapon)
+const DWORD FN_GetLevelInfo = VA(0x00592735, 0x00592CA9);      // ALevelInfo* __cdecl()
+const DWORD G_NetSession = VA(0x0142DFC4, 0x0142F084);         // != 0: networked lockstep session
+const DWORD VT_LevelInfo = VA(0x01000FB4, 0x01000FEC);         // AEchelonLevelInfo
+const DWORD VT_WarriorPerception = VA(0x0105094C, 0x010509B4);
+const DWORD VT_UndercoverPerception = VA(0x01050B04, 0x01050B6C);
 
 // Reinforcements (Deniable Ops spawners)
-constexpr DWORD G_MatchManager = 0x0141E8FC;       // AEMatchManager* (null outside co-op maps)
-constexpr DWORD FN_CurrentBlackBox = 0x00550A93;   // int __cdecl()
-constexpr DWORD FN_BlackBoxSpawner = 0x00550EA7;   // Actor* __thiscall(mm, int bb): this mode's spawner
-constexpr DWORD FN_AIManager = 0x005817C7;         // [GetLevelInfo()+0x11B8]; +0x390 & 0x100000 = alarm
-constexpr DWORD FN_SpawnerSetEnabled = 0x006AFE7A; // vf+0x490 of every AECoopSpawner class
+const DWORD G_MatchManager = VA(0x0141E8FC, 0x0141F9BC);       // AEMatchManager* (null outside co-op maps)
+const DWORD FN_CurrentBlackBox = VA(0x00550A93, 0x005511D7);   // int __cdecl()
+const DWORD FN_BlackBoxSpawner = VA(0x00550EA7, 0x005515E4);   // Actor* __thiscall(mm, int bb): this mode's spawner
+const DWORD FN_AIManager = VA(0x005817C7, 0x00581D3F);         // [GetLevelInfo()+0x11B8]; +0x390 & 0x100000 = alarm
+const DWORD FN_SpawnerSetEnabled = VA(0x006AFE7A, 0x006B011E); // vf+0x490 of every AECoopSpawner class
 constexpr DWORD VSLOT_SetEnabled = 0x490;
 constexpr DWORD AIM_Flags = 0x390;
 constexpr DWORD AIM_Alarm = 0x100000;
 constexpr DWORD SP_Flags = 0x38C;
 constexpr DWORD SP_ReinforcementsSent = 0x2;
 constexpr DWORD SP_ReinforceOnDetection = 0x400;
-const DWORD kMatchManagerVts[] = {0x00FF1D64, 0x00FF22F4, 0x00FF2884, 0x00FF2E74, 0x00FF3414, 0x00FF39B4};
+// AEMatchManager, CoopStory, FaceOff, Hunter, PureStealth, LastStand
+const DWORD kMatchManagerVts[] = {VA(0x00FF1D64, 0x00FF1D9C), VA(0x00FF22F4, 0x00FF232C), VA(0x00FF2884, 0x00FF28BC),
+                                  VA(0x00FF2E74, 0x00FF2EAC), VA(0x00FF3414, 0x00FF344C), VA(0x00FF39B4, 0x00FF39EC)};
 
 constexpr DWORD ST_Pawn = 0x5C;        // takedown state -> player pawn
 constexpr DWORD ST_Target = 0x120;     // takedown state -> victim
@@ -120,45 +126,60 @@ constexpr DWORD ENEMY_Stage = 0x159;
 constexpr DWORD VSLOT_IsDead = 0x2D0;
 
 struct Sig {
-    DWORD va;
-    const char* hex;
+    DWORD va;            // address on the running build
+    const char* hex;     // expected bytes (retail 1.04)
+    const char* ubiHex;  // Ubisoft Connect 2015 bytes where they differ (call targets), else nullptr
     const char* what;
 };
 const Sig kSigs[] = {
     // weapon = [[state+0x5C]+0x664]; if IsSilenced(weapon) BulletCount = weapon->vf6F8()
-    {0x0075BB4B, "8B 46 5C 8B B8 64 06 00 00 3B FD 89 6C 24 10 74 19 8B CF E8 A1 31 DE FF 85 C0 74 0E 8B 07 8B CF "
-                 "FF 90 F8 06 00 00 89 44 24 10",
+    {VA(0x0075BB4B, 0x0075BEA5),
+     "8B 46 5C 8B B8 64 06 00 00 3B FD 89 6C 24 10 74 19 8B CF E8 A1 31 DE FF 85 C0 74 0E 8B 07 8B CF "
+     "FF 90 F8 06 00 00 89 44 24 10",
+     "8B 46 5C 8B B8 64 06 00 00 3B FD 89 6C 24 10 74 19 8B CF E8 76 35 DE FF 85 C0 74 0E 8B 07 8B CF "
+     "FF 90 F8 06 00 00 89 44 24 10",
      "StealthKill setup: IsSilenced -> BulletCount"},
-    {0x0075BBEF, "FF 74 24 10 8B CF 68 A4 00 00 00 E8", "StealthKill setup: set anim var 0xA4 BulletCount"},
-    {0x0075BB33, "8B 86 20 01 00 00", "StealthKill state +0x120 target"},
-    // anim event 6: weapon->StartFire(1, 1) (6-byte call chained at 0x75B974), then StopFire
-    {0x0075B96C, "8B 03 6A 01 6A 01 8B CB", "StealthKill event 6: StartFire(1, 1)"},
-    {0x0075B97A, "8B 03 8B CB FF 90 C4 06 00 00 80 BB EF 07 00 00 00", "StealthKill event 6: StopFire, fire mode"},
+    {VA(0x0075BBEF, 0x0075BF49), "FF 74 24 10 8B CF 68 A4 00 00 00 E8", nullptr,
+     "StealthKill setup: set anim var 0xA4 BulletCount"},
+    {VA(0x0075BB33, 0x0075BE8D), "8B 86 20 01 00 00", nullptr, "StealthKill state +0x120 target"},
+    // anim event 6: weapon->StartFire(1, 1) (6-byte call chained at SITE_StartFire), then StopFire
+    {VA(0x0075B96C, 0x0075BCC6), "8B 03 6A 01 6A 01 8B CB", nullptr, "StealthKill event 6: StartFire(1, 1)"},
+    {VA(0x0075B97A, 0x0075BCD4), "8B 03 8B CB FF 90 C4 06 00 00 80 BB EF 07 00 00 00", nullptr,
+     "StealthKill event 6: StopFire, fire mode"},
     // StartFire: if already firing or no owner, nothing; mode +0x7EF == 0 -> Fire(1), else arm auto fire
-    {0x00541DA9, "BB 00 40 00 00 85 CB 57 89 86 5C 08 00 00 0F 85", "StartFire +0x854 0x4000 firing"},
-    {0x00541E49, "80 BE EF 07 00 00 00 8B CE 75 0C 8B 06 6A 01 FF 90 1C 07 00 00", "StartFire mode 0 -> Fire(1)"},
-    {0x0053F94F, "FF 8B 2C 08 00 00", "Fire: magazine -1"},
-    {FN_IsSilenced, "56 8B F1 F6 86 54 08 00 00 10 74 05 33 C0 40 5E C3", "IsSilenced (+0x854 & 0x10 / ASuppressor)"},
-    {FN_GetLevelInfo, "E8 29 05 20 00 85 C0 74 0C 8B 10 8B C8 FF 92 04 01 00 00", "GetLevelInfo"},
-    {0x006385AB, "8B 8E 68 0C 00 00", "LevelInfo+0xC68 AI pawn count"},
-    {0x006385C1, "8B 8E 64 0C 00 00", "LevelInfo+0xC64 AI pawns"},
-    {0x006385CE, "8B 81 38 0A 00 00", "pawn+0xA38 controller"},
-    {0x006385D8, "8B 80 E8 05 00 00", "controller+0x5E8 perception"},
-    {0x006385E2, "F6 80 A8 00 00 00 01", "perception+0xA8 bit0 active"},
-    {0x005F452E, "8B 81 68 05 00 00 C3", "perception+0x568 mode"},
-    {0x006B6A00, "53 56 8B B1 EC 00 00 00 33 C0 85 F6 57 7E 1F 8B B9 E8 00 00 00 8D 97 F8 00 00 00",
-     "perception enemy infos +0xE8, 0x30C each, +0xF8 actor"},
-    {0x006B8FB7, "0F B6 80 59 01 00 00", "enemy info +0x159 stage"},
-    {0x005915DD, "8B 81 FC 07 00 00 05 C0 03 00 00 C3", "LevelInfo+0x7FC game, +0x3C0 players"},
-    {FN_CurrentBlackBox, "E8 CB 21 24 00 85 C0 74 0F E8 C2 21 24 00 8B 10", "GetCurrentBlackBox"},
-    {FN_BlackBoxSpawner, "56 FF 74 24 08 8B F1 8B 8E 30 01 00 00 E8 9F 26", "MM::GetBlackBoxSpawner"},
-    {FN_AIManager, "E8 69 0F 01 00 85 C0 74 07 8B 80 B8 11 00 00 C3", "GetAIManager"},
-    {FN_SpawnerSetEnabled, "8D 81 8C 03 00 00 8B 10 33 54 24 04 83 E2 01 31", "ECoopSpawner::SetEnabled"},
+    {VA(0x00541DA9, 0x005423F4), "BB 00 40 00 00 85 CB 57 89 86 5C 08 00 00 0F 85", nullptr,
+     "StartFire +0x854 0x4000 firing"},
+    {VA(0x00541E49, 0x00542494), "80 BE EF 07 00 00 00 8B CE 75 0C 8B 06 6A 01 FF 90 1C 07 00 00", nullptr,
+     "StartFire mode 0 -> Fire(1)"},
+    {VA(0x0053F94F, 0x0054005E), "FF 8B 2C 08 00 00", nullptr, "Fire: magazine -1"},
+    {FN_IsSilenced, "56 8B F1 F6 86 54 08 00 00 10 74 05 33 C0 40 5E C3", nullptr,
+     "IsSilenced (+0x854 & 0x10 / ASuppressor)"},
+    {FN_GetLevelInfo, "E8 29 05 20 00 85 C0 74 0C 8B 10 8B C8 FF 92 04 01 00 00",
+     "E8 1E 02 20 00 85 C0 74 0C 8B 10 8B C8 FF 92 04 01 00 00 EB 02 33 C0 85 C0 74 06 8B 40 28 8B 00 C3",
+     "GetLevelInfo"},
+    {VA(0x006385AB, 0x0063876E), "8B 8E 68 0C 00 00", nullptr, "LevelInfo+0xC68 AI pawn count"},
+    {VA(0x006385C1, 0x00638784), "8B 8E 64 0C 00 00", nullptr, "LevelInfo+0xC64 AI pawns"},
+    {VA(0x006385CE, 0x00638791), "8B 81 38 0A 00 00", nullptr, "pawn+0xA38 controller"},
+    {VA(0x006385D8, 0x0063879B), "8B 80 E8 05 00 00", nullptr, "controller+0x5E8 perception"},
+    {VA(0x006385E2, 0x006387A5), "F6 80 A8 00 00 00 01", nullptr, "perception+0xA8 bit0 active"},
+    {VA(0x005F452E, 0x005F46F1), "8B 81 68 05 00 00 C3", nullptr, "perception+0x568 mode"},
+    {VA(0x006B6A00, 0x006B6EA0), "53 56 8B B1 EC 00 00 00 33 C0 85 F6 57 7E 1F 8B B9 E8 00 00 00 8D 97 F8 00 00 00",
+     nullptr, "perception enemy infos +0xE8, 0x30C each, +0xF8 actor"},
+    {VA(0x006B8FB7, 0x006B9457), "0F B6 80 59 01 00 00", nullptr, "enemy info +0x159 stage"},
+    {VA(0x005915DD, 0x00591AF7), "8B 81 FC 07 00 00 05 C0 03 00 00 C3", nullptr, "LevelInfo+0x7FC game, +0x3C0 players"},
+    {FN_CurrentBlackBox, "E8 CB 21 24 00 85 C0 74 0F E8 C2 21 24 00 8B 10",
+     "E8 F0 1C 24 00 85 C0 74 0F E8 E7 1C 24 00 8B 10 8B C8 FF A2 C0 01 00 00", "GetCurrentBlackBox"},
+    {FN_BlackBoxSpawner, "56 FF 74 24 08 8B F1 8B 8E 30 01 00 00 E8 9F 26",
+     "56 FF 74 24 08 8B F1 8B 8E 30 01 00 00 E8 D6 24", "MM::GetBlackBoxSpawner"},
+    {FN_AIManager, "E8 69 0F 01 00 85 C0 74 07 8B 80 B8 11 00 00 C3",
+     "E8 65 0F 01 00 85 C0 74 07 8B 80 B8 11 00 00 C3", "GetAIManager"},
+    {FN_SpawnerSetEnabled, "8D 81 8C 03 00 00 8B 10 33 54 24 04 83 E2 01 31", nullptr, "ECoopSpawner::SetEnabled"},
     // detection reinforcements 0x6ADEB1: needs +0x38C & 0x400, bit1 clear and the alarm; then sets bit1
-    {0x006ADEB5, "8B 86 8C 03 00 00 33 DB 66 A9 00 04 0F 84", "spawner+0x38C 0x400 reinforce on detection"},
-    {0x006ADEC7, "A8 02 0F 85", "spawner+0x38C bit1 sent"},
-    {0x006ADEDC, "F7 80 90 03 00 00 00 00 10 00", "AIManager+0x390 alarm"},
-    {0x006ADEF4, "83 8E 8C 03 00 00 02", "spawner+0x38C |= 2"},
+    {VA(0x006ADEB5, 0x006AE159), "8B 86 8C 03 00 00 33 DB 66 A9 00 04 0F 84", nullptr,
+     "spawner+0x38C 0x400 reinforce on detection"},
+    {VA(0x006ADEC7, 0x006AE16B), "A8 02 0F 85", nullptr, "spawner+0x38C bit1 sent"},
+    {VA(0x006ADEDC, 0x006AE180), "F7 80 90 03 00 00 00 00 10 00", nullptr, "AIManager+0x390 alarm"},
+    {VA(0x006ADEF4, 0x006AE198), "83 8E 8C 03 00 00 02", nullptr, "spawner+0x38C |= 2"},
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -503,8 +524,9 @@ bool PatchCall(DWORD site, void* target) {
 
 bool Install() {
     bool ok = true;
+    bool ubi = scc::GameBuild() == scc::BUILD_UBI2015;
     for (const Sig& s : kSigs)
-        if (!CheckBytes(s.va, s.hex)) {
+        if (!s.va || !CheckBytes(s.va, ubi && s.ubiHex ? s.ubiHex : s.hex)) {
             Log("Signature mismatch at %08lX (%s)", s.va, s.what);
             ok = false;
         }
@@ -544,6 +566,12 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     }
     Log("ConvictionLoudTakedowns 3 loaded: Require=%s NoReinforcements=%s MinStage=%d Coop=%d",
         RequireName(g_cfg.require), RequireName(g_cfg.noReinforcements), g_cfg.minStage, g_cfg.coop);
+    int build = scc::GameBuild();
+    Log("Game build: %s", scc::BuildName(build));
+    if (build == scc::BUILD_UNKNOWN) {
+        Log("Unsupported game build; nothing was changed");
+        return TRUE;
+    }
     if (!Install()) {
         Log("Unsupported game build; nothing was changed");
         return TRUE;
