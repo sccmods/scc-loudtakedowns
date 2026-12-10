@@ -524,7 +524,7 @@ bool PatchCall(DWORD site, void* target) {
 
 bool Install() {
     bool ok = true;
-    bool ubi = scc::GameBuild() == scc::BUILD_UBI2015;
+    bool ubi = scc::UbiLayout();
     for (const Sig& s : kSigs)
         if (!s.va || !CheckBytes(s.va, ubi && s.ubiHex ? s.ubiHex : s.hex)) {
             Log("Signature mismatch at %08lX (%s)", s.va, s.what);
